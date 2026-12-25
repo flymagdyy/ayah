@@ -95,13 +95,17 @@ jobs:
         with:
           name: apk
           path: out
+      - uses: actions/download-artifact@v4
+        with:
+          name: screenshots
+          path: shots
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           gh release delete v1.0.0 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create v1.0.0 out/ayah.apk out/ayah.apk.sha256 \
+          gh release create v1.0.0 out/ayah.apk out/ayah.apk.sha256 shots/*.png \
             --repo "$GITHUB_REPOSITORY" \
             --title "آية قبل النوم 1.0.0" \
             --notes "تطبيق آية قبل النوم — أربعة أبواب، ثلاث تلاوات (عبد الباسط، البنّا، الشاطري)، نص عثماني متحقَّق. مبني من المصدر عبر GitHub Actions ومُختبَر على محاكي Android 11 (API 30)."

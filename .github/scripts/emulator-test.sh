@@ -111,7 +111,7 @@ if [ "$STREAMED" != "1" ]; then fail "streaming playback never advanced"; fi
 echo "   -> streaming works: the ayah plays from the network with nothing saved"
 
 echo "== step 3: open the full player from the docked player"
-tap_until_player 1340 1300 1380 1260 1420 || fail "tapping the docked player did not open the player page"
+tap_until_player 1750 1700 1800 1650 1600 || fail "tapping the docked player did not open the player page"
 shot 04-player
 
 echo "== step 4: pause from the player"

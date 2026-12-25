@@ -117,8 +117,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # The release ships the arm64-v8a build only: every phone that can run this
+          # app is arm64, and dropping the other ABIs halves the download. The
+          # universal build above exists only so the emulator can install the app.
+          mkdir -p rel
+          cp out/ayah-arm64.apk rel/ayah.apk
+          (cd rel && sha256sum ayah.apk > ayah.apk.sha256)
           gh release delete v1.0.0 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create v1.0.0 out/ayah.apk out/ayah.apk.sha256 out/ayah-arm64.apk out/ayah-arm64.apk.sha256 shots/*.png \
+          gh release create v1.0.0 rel/ayah.apk rel/ayah.apk.sha256 shots/*.png \
             --repo "$GITHUB_REPOSITORY" \
             --title "آية قبل النوم 1.0.0" \
             --notes "تطبيق آية قبل النوم — أربعة أبواب، ثلاث تلاوات (عبد الباسط، البنّا، الشاطري)، نص عثماني متحقَّق. مبني من المصدر عبر GitHub Actions ومُختبَر على محاكي Android 11 (API 30)."

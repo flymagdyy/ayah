@@ -3,11 +3,26 @@ set -euo pipefail
 PKG=com.flymagdyy.ayah
 SHOTS=shots
 mkdir -p "$SHOTS"
+pip install --quiet pillow >/dev/null 2>&1 || true
+
 fail() { echo "FAIL: $*"; adb logcat -d | grep -i "FATAL EXCEPTION" -A 20 || true; exit 1; }
 shot() { adb exec-out screencap -p > "$SHOTS/$1.png"; echo "   shot $1: $(stat -c%s "$SHOTS/$1.png") bytes"; }
 hashnow() { adb exec-out screencap -p | md5sum | cut -d' ' -f1; }
 
-# tap_until_change <label> <y1> [y2 ...] : taps the first candidate that visibly changes the screen
+# region_mean <file> <top-fraction> <bottom-fraction>
+region_mean() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+from PIL import Image
+f, a, b = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+im = Image.open(f).convert('RGB')
+w, h = im.size
+crop = im.crop((0, int(h*a), w, int(h*b))).resize((8, 4))
+px = list(crop.getdata())
+print(round(sum(sum(p) for p in px) / (len(px) * 3)))
+PY
+}
+
 tap_until_change() {
   local label=$1; shift
   local prev; prev=$(hashnow)
@@ -22,6 +37,21 @@ tap_until_change() {
   return 1
 }
 
+# taps until the screen looks like the player page (cream at the top, no cover photo)
+tap_until_player() {
+  local y
+  for y in "$@"; do
+    echo "   tapping (mini player) at x=540 y=$y"
+    adb shell input tap 540 "$y"
+    sleep 6
+    adb exec-out screencap -p > /tmp/probe.png
+    local m; m=$(region_mean /tmp/probe.png 0.08 0.20)
+    echo "   -> top region brightness $m"
+    if [ "$m" -gt 150 ]; then echo "   -> player page is open"; return 0; fi
+  done
+  return 1
+}
+
 adb wait-for-device
 adb shell settings put global window_animation_scale 0 || true
 adb shell settings put global transition_animation_scale 0 || true
@@ -31,30 +61,37 @@ echo "== device: Android $(adb shell getprop ro.build.version.release) / API $(a
 echo "== installing"
 adb install -r out/ayah.apk || fail "adb install returned non-zero"
 adb shell pm list packages | grep -q "$PKG" || fail "package not installed"
-adb shell dumpsys package "$PKG" | grep -E "versionName|targetSdk|minSdk|primaryCpuAbi" | head -5
 
 echo "== launching"
 adb shell am start -W -n "$PKG/.MainActivity" || fail "am start failed"
 sleep 14
 adb shell pidof "$PKG" > /dev/null || fail "app process died right after launch"
-adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -2
 shot 01-home
 
 echo "== step 1: home -> section page"
 tap_until_change section 700 760 820 || fail "could not open a section from the home screen"
 shot 02-section
 
-echo "== step 2: section -> player"
-tap_until_change player 1300 1250 1350 1200 1400 || fail "could not open the player from the section page"
-shot 03-player
+echo "== step 2: start the first ayah, staying on the list"
+tap_until_change playing 1300 1250 1350 1200 1400 || fail "could not start an ayah from the list"
+sleep 4
+shot 03-playing
+BOTTOM=$(region_mean "$SHOTS/03-playing.png" 0.90 0.98)
+echo "   bottom region brightness with playback running: $BOTTOM"
+if [ "$BOTTOM" -gt 110 ]; then fail "no docked player visible at the bottom of the list"; fi
+echo "   -> docked player is present"
 
-echo "== step 3: play/pause in the player"
-tap_until_change playpause 1530 1580 1480 || echo "   (play/pause tap did not change the screen; playback may already be running)"
-sleep 6
-shot 04-player-toggle
+echo "== step 3: open the full player from the docked player"
+tap_until_player 1340 1300 1380 1260 1420 || fail "tapping the docked player did not open the player page"
+shot 04-player
+
+echo "== step 4: pause and resume from the player"
+tap_until_change pause 1530 1580 1480 || echo "   (pause tap did not change the screen)"
+sleep 3
+shot 05-player-paused
 
 echo "== media session"
-adb shell dumpsys media_session 2>/dev/null | grep -iE "package=$PKG|state=PlaybackState|active=" | head -10 || true
+adb shell dumpsys media_session 2>/dev/null | grep -iE "package=$PKG|state=PlaybackState" | head -6 || true
 
 adb shell pidof "$PKG" > /dev/null || fail "app process died during the walkthrough"
 if adb logcat -d | grep -qi "FATAL EXCEPTION"; then fail "crash in logcat"; fi
@@ -71,29 +108,12 @@ for f in files:
     print(f"{f}: {size} bytes")
     if size < 30000:
         print(f"FAIL: {f} is too small - looks blank"); sys.exit(1)
-if h.get('01-home.png') == h.get('02-section.png'):
-    print("FAIL: home and section screenshots are identical"); sys.exit(1)
-if h.get('02-section.png') == h.get('03-player.png'):
-    print("FAIL: section and player screenshots are identical"); sys.exit(1)
-print("OK: distinct non-blank screenshots for home, section and player")
-
-try:
-    from PIL import Image
-except Exception:
-    print("(pillow not available, skipping brightness check)")
-    sys.exit(0)
-for f in ['01-home.png', '02-section.png', '03-player.png']:
-    im = Image.open(os.path.join(d, f)).convert('RGB')
-    w, hh = im.size
-    small = im.resize((8, 8))
-    px = list(small.getdata())
-    mean = tuple(sum(c[i] for c in px) // 64 for i in range(3))
-    uniq = len(set(px))
-    print(f"{f}: {w}x{hh} mean RGB {mean} distinct cells {uniq}/64")
-    if uniq < 6:
-        print(f"FAIL: {f} looks flat/blank"); sys.exit(1)
+for a, b in [('01-home.png','02-section.png'), ('02-section.png','03-playing.png'), ('03-playing.png','04-player.png')]:
+    if h.get(a) == h.get(b):
+        print(f"FAIL: {a} and {b} are identical"); sys.exit(1)
+print("OK: home, section, list-with-playback and player are all distinct, non-blank screens")
 PY
 
 echo "== app log tail"
-adb logcat -d | grep -iE "flutter|ayah|just_audio|ExoPlayer" | tail -30 || true
+adb logcat -d | grep -iE "flutter|ayah|ExoPlayer" | tail -20 || true
 echo "EMULATOR TEST PASSED"

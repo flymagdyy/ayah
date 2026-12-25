@@ -1,0 +1,107 @@
+name: build-apk
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ayah-flutter-source.zip'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.35.3
+      - name: Build release APK
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          unzip -q ayah-flutter-source.zip -d work
+          cd work
+          flutter pub get
+          flutter build apk --release --target-platform android-arm,android-arm64,android-x64
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/ayah.apk"
+      - name: Verify package
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          "$BT/aapt2" dump badging ayah.apk | grep -E "^package:|sdkVersion|targetSdkVersion|native-code"
+          echo "--- stored entries (resources.arsc and native libs must be Stored)"
+          unzip -v ayah.apk | grep -E "resources\.arsc|lib/.*\.so" || true
+          if unzip -v ayah.apk | grep -E "resources\.arsc|lib/.*\.so" | grep -qv "Stored"; then
+            echo "FAIL: a resources.arsc or .so entry is compressed"; exit 1
+          fi
+          echo "OK: resources.arsc and all .so entries are Stored"
+          "$BT/zipalign" -c -p -v 4 ayah.apk | tail -2
+          "$BT/zipalign" -c -P 16 -v 4 ayah.apk | tail -2
+          "$BT/apksigner" verify --verbose --print-certs ayah.apk
+          sha256sum ayah.apk | tee ayah.apk.sha256
+          ls -l ayah.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: |
+            ayah.apk
+            ayah.apk.sha256
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: out
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Boot emulator, install and exercise the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: bash .github/scripts/emulator-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/
+
+  publish:
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release delete v1.0.0 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create v1.0.0 out/ayah.apk out/ayah.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "آية قبل النوم 1.0.0" \
+            --notes "تطبيق آية قبل النوم — أربعة أبواب، ثلاث تلاوات (عبد الباسط، البنّا، الشاطري)، نص عثماني متحقَّق. مبني من المصدر عبر GitHub Actions ومُختبَر على محاكي Android 11 (API 30)."

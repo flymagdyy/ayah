@@ -37,6 +37,7 @@ jobs:
           flutter pub get
           flutter build apk --release --target-platform android-arm,android-arm64,android-x64
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/ayah.apk"
+          echo "arm64Only=true" >> android/gradle.properties
           flutter build apk --release --target-platform android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/ayah-arm64.apk"
           ls -l "$GITHUB_WORKSPACE"/ayah*.apk
@@ -60,6 +61,16 @@ jobs:
             sha256sum "$APK" | tee "$APK.sha256"
             ls -l "$APK"
           done
+          echo "--- the shipped APK must declare arm64-v8a only"
+          ABIS=$("$BT/aapt2" dump badging ayah-arm64.apk | grep -o "native-code: .*" || true)
+          echo "$ABIS"
+          if [ "$ABIS" != "native-code: 'arm64-v8a'" ]; then
+            echo "FAIL: the arm64 APK still declares other ABIs"; exit 1
+          fi
+          if unzip -l ayah-arm64.apk | grep -E "lib/(armeabi-v7a|x86_64)/"; then
+            echo "FAIL: other-ABI libraries are still packaged"; exit 1
+          fi
+          echo "OK: arm64-v8a only"
       - uses: actions/upload-artifact@v4
         with:
           name: apk

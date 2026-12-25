@@ -30,36 +30,44 @@ jobs:
           unzip -q ayah-flutter-source.zip -d work
           cd work
           dart run tool/verify_quran.dart
-      - name: Build release APK
+      - name: Build release APKs (universal + arm64-only)
         run: |
           set -euo pipefail
           cd work
           flutter pub get
           flutter build apk --release --target-platform android-arm,android-arm64,android-x64
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/ayah.apk"
-      - name: Verify package
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/ayah-arm64.apk"
+          ls -l "$GITHUB_WORKSPACE"/ayah*.apk
+      - name: Verify packages
         run: |
           set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           echo "build-tools: $BT"
-          "$BT/aapt2" dump badging ayah.apk | grep -E "^package:|sdkVersion|targetSdkVersion|native-code"
-          echo "--- stored entries (resources.arsc and native libs must be Stored)"
-          unzip -v ayah.apk | grep -E "resources\.arsc|lib/.*\.so" || true
-          if unzip -v ayah.apk | grep -E "resources\.arsc|lib/.*\.so" | grep -qv "Stored"; then
-            echo "FAIL: a resources.arsc or .so entry is compressed"; exit 1
-          fi
-          echo "OK: resources.arsc and all .so entries are Stored"
-          "$BT/zipalign" -c -p -v 4 ayah.apk | tail -2
-          "$BT/zipalign" -c -P 16 -v 4 ayah.apk | tail -2
-          "$BT/apksigner" verify --verbose --print-certs ayah.apk
-          sha256sum ayah.apk | tee ayah.apk.sha256
-          ls -l ayah.apk
+          for APK in ayah.apk ayah-arm64.apk; do
+            echo "================ $APK"
+            "$BT/aapt2" dump badging "$APK" | grep -E "^package:|sdkVersion|targetSdkVersion|native-code"
+            echo "--- stored entries (resources.arsc and native libs must be Stored)"
+            unzip -v "$APK" | grep -E "resources\.arsc|lib/.*\.so" || true
+            if unzip -v "$APK" | grep -E "resources\.arsc|lib/.*\.so" | grep -qv "Stored"; then
+              echo "FAIL: a resources.arsc or .so entry is compressed in $APK"; exit 1
+            fi
+            echo "OK: resources.arsc and all .so entries are Stored"
+            "$BT/zipalign" -c -p -v 4 "$APK" | tail -2
+            "$BT/zipalign" -c -P 16 -v 4 "$APK" | tail -2
+            "$BT/apksigner" verify --verbose --print-certs "$APK"
+            sha256sum "$APK" | tee "$APK.sha256"
+            ls -l "$APK"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: apk
           path: |
             ayah.apk
             ayah.apk.sha256
+            ayah-arm64.apk
+            ayah-arm64.apk.sha256
 
   emulator:
     needs: build
@@ -110,7 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release delete v1.0.0 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create v1.0.0 out/ayah.apk out/ayah.apk.sha256 shots/*.png \
+          gh release create v1.0.0 out/ayah.apk out/ayah.apk.sha256 out/ayah-arm64.apk out/ayah-arm64.apk.sha256 shots/*.png \
             --repo "$GITHUB_REPOSITORY" \
             --title "آية قبل النوم 1.0.0" \
             --notes "تطبيق آية قبل النوم — أربعة أبواب، ثلاث تلاوات (عبد الباسط، البنّا، الشاطري)، نص عثماني متحقَّق. مبني من المصدر عبر GitHub Actions ومُختبَر على محاكي Android 11 (API 30)."

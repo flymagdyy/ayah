@@ -9,7 +9,6 @@ fail() { echo "FAIL: $*"; adb logcat -d | grep -i "FATAL EXCEPTION" -A 20 || tru
 shot() { adb exec-out screencap -p > "$SHOTS/$1.png"; echo "   shot $1: $(stat -c%s "$SHOTS/$1.png") bytes"; }
 hashnow() { adb exec-out screencap -p | md5sum | cut -d' ' -f1; }
 
-# region_mean <file> <top-fraction> <bottom-fraction>
 region_mean() {
   python3 - "$1" "$2" "$3" <<'PY'
 import sys
@@ -21,6 +20,16 @@ crop = im.crop((0, int(h*a), w, int(h*b))).resize((8, 4))
 px = list(crop.getdata())
 print(round(sum(sum(p) for p in px) / (len(px) * 3)))
 PY
+}
+
+# prints "<state> <position_ms>" from the media session of our package
+ms_info() {
+  adb shell dumpsys media_session 2>/dev/null | python3 -c "
+import sys,re
+t=sys.stdin.read()
+m=re.findall(r'state=PlaybackState \{state=(\d+), position=(\d+)', t)
+print(m[0][0], m[0][1]) if m else print('none 0')
+"
 }
 
 tap_until_change() {
@@ -37,11 +46,10 @@ tap_until_change() {
   return 1
 }
 
-# taps until the screen looks like the player page (cream at the top, no cover photo)
 tap_until_player() {
   local y
   for y in "$@"; do
-    echo "   tapping (mini player) at x=540 y=$y"
+    echo "   tapping (docked player) at x=540 y=$y"
     adb shell input tap 540 "$y"
     sleep 6
     adb exec-out screencap -p > /tmp/probe.png
@@ -52,10 +60,18 @@ tap_until_player() {
   return 1
 }
 
+count_downloaded() {
+  adb shell ls /data/data/$PKG/app_flutter/ 2>/dev/null | tr -d '\r' | grep -c '^a_' || true
+}
+
+adb wait-for-device
+adb root >/dev/null 2>&1 || true
+sleep 2
 adb wait-for-device
 adb shell settings put global window_animation_scale 0 || true
 adb shell settings put global transition_animation_scale 0 || true
 adb shell settings put global animator_duration_scale 0 || true
+adb shell cmd connectivity airplane-mode disable || true
 
 echo "== device: Android $(adb shell getprop ro.build.version.release) / API $(adb shell getprop ro.build.version.sdk) / $(adb shell getprop ro.product.cpu.abi)"
 echo "== installing"
@@ -72,26 +88,75 @@ echo "== step 1: home -> section page"
 tap_until_change section 700 760 820 || fail "could not open a section from the home screen"
 shot 02-section
 
-echo "== step 2: start the first ayah, staying on the list"
+echo "== step 2: stream an ayah (network on), staying on the list"
 tap_until_change playing 1300 1250 1350 1200 1400 || fail "could not start an ayah from the list"
-sleep 4
+sleep 6
 shot 03-playing
 BOTTOM=$(region_mean "$SHOTS/03-playing.png" 0.90 0.98)
 echo "   bottom region brightness with playback running: $BOTTOM"
 if [ "$BOTTOM" -gt 110 ]; then fail "no docked player visible at the bottom of the list"; fi
 echo "   -> docked player is present"
+read -r ST1 P1 <<< "$(ms_info)"
+sleep 7
+read -r ST2 P2 <<< "$(ms_info)"
+echo "== streaming playback: state=$ST2 position went $P1 -> $P2 ms"
+if [ "$ST2" != "3" ]; then fail "media session is not playing while streaming (state=$ST2)"; fi
+if [ "$P2" -le "$P1" ]; then fail "playback position did not advance while streaming ($P1 -> $P2)"; fi
+echo "   -> streaming works: the ayah is playing from the network"
 
 echo "== step 3: open the full player from the docked player"
 tap_until_player 1340 1300 1380 1260 1420 || fail "tapping the docked player did not open the player page"
 shot 04-player
 
-echo "== step 4: pause and resume from the player"
+echo "== step 4: pause from the player"
 tap_until_change pause 1530 1580 1480 || echo "   (pause tap did not change the screen)"
-sleep 3
+sleep 2
 shot 05-player-paused
 
-echo "== media session"
-adb shell dumpsys media_session 2>/dev/null | grep -iE "package=$PKG|state=PlaybackState" | head -6 || true
+echo "== step 5: back to the list and download this section"
+adb shell input keyevent 4
+sleep 4
+BEFORE=$(count_downloaded)
+echo "   downloaded files before: $BEFORE"
+STARTED=0
+for y in 840 800 880 760 900 720; do
+  echo "   tapping (download button) at 120,$y"
+  adb shell input tap 120 "$y"
+  sleep 6
+  if [ "$(count_downloaded)" -gt 0 ]; then STARTED=1; break; fi
+done
+if [ "$STARTED" != "1" ]; then fail "could not find the download button"; fi
+shot 06-downloading
+for i in $(seq 1 24); do
+  N=$(count_downloaded)
+  echo "   downloaded files: $N"
+  if [ "$N" -gt 0 ] && [ "$N" -eq "$(sleep 12; count_downloaded)" ]; then break; fi
+  sleep 5
+done
+AFTER=$(count_downloaded)
+echo "   downloaded files after: $AFTER"
+shot 07-downloaded
+if [ "$AFTER" -le 0 ]; then fail "the download button saved nothing to the device"; fi
+
+echo "== step 6: play a downloaded ayah with the network off"
+adb shell cmd connectivity airplane-mode enable || true
+sleep 4
+adb shell am force-stop "$PKG"
+sleep 2
+adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || fail "relaunch failed"
+sleep 12
+tap_until_change section 700 760 820 || fail "could not open a section offline"
+tap_until_change offline-play 1300 1250 1350 1200 1400 || fail "could not start a downloaded ayah offline"
+sleep 6
+shot 08-offline
+read -r OS1 OP1 <<< "$(ms_info)"
+sleep 8
+read -r OS2 OP2 <<< "$(ms_info)"
+echo "== offline playback: state=$OS2 position went $OP1 -> $OP2 ms"
+if [ "$OS2" != "3" ]; then fail "downloaded ayah did not play with the network off (state=$OS2)"; fi
+if [ "$OP2" -le "$OP1" ]; then fail "offline position did not advance ($OP1 -> $OP2)"; fi
+echo "   -> offline playback works from the downloaded file"
+adb shell cmd connectivity airplane-mode disable || true
 
 adb shell pidof "$PKG" > /dev/null || fail "app process died during the walkthrough"
 if adb logcat -d | grep -qi "FATAL EXCEPTION"; then fail "crash in logcat"; fi
@@ -111,7 +176,7 @@ for f in files:
 for a, b in [('01-home.png','02-section.png'), ('02-section.png','03-playing.png'), ('03-playing.png','04-player.png')]:
     if h.get(a) == h.get(b):
         print(f"FAIL: {a} and {b} are identical"); sys.exit(1)
-print("OK: home, section, list-with-playback and player are all distinct, non-blank screens")
+print("OK: all screens distinct and non-blank")
 PY
 
 echo "== app log tail"

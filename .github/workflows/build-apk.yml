@@ -23,11 +23,16 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.50.4
-      - name: Build release APK
+      - name: Verify every ayah reference and label against the verified source
         run: |
           set -euo pipefail
           mkdir -p work
           unzip -q ayah-flutter-source.zip -d work
+          cd work
+          dart run tool/verify_quran.dart
+      - name: Build release APK
+        run: |
+          set -euo pipefail
           cd work
           flutter pub get
           flutter build apk --release --target-platform android-arm,android-arm64,android-x64
